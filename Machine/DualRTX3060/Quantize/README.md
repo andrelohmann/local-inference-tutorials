@@ -61,7 +61,7 @@ docker run \
 --disable-custom-all-reduce \
 --swap-space 8 \
 --max-num-batched-tokens 2048 \
---max-model-len 32768 \
+--max-model-len 65536 \
 --gpu-memory-utilization 0.96 \
 --max-num-seqs 16
 ```
@@ -148,3 +148,77 @@ python3 test_qwen3_parallel_stream.py 16
 
 * https://www.youtube.com/watch?v=pTaSDVz0gok
 * https://www.youtube.com/watch?v=AnfHWbcnlMU
+
+## TernsorRT-LLM
+
+### Install trtllm to the venv
+
+```
+sudo apt-get update && sudo apt-get install -y libnuma-dev cmake build-essential libnccl-dev
+source .venv/bin/activate
+git clone https://github.com/NVIDIA/TensorRT-LLM.git
+cd TensorRT-LLM
+pip install -r requirements.txt
+scripts/build_wheel.py
+pip install -e .
+cd ..
+```
+
+### Build the engine
+
+````
+Download the Container
+docker pull nvcr.io/nvidia/tensorrt-llm/release:1.1.0rc1
+
+
+
+```
+trtllm-build --checkpoint_dir ./Qwen3-Coder-30B-AWQ-final \
+             --output_dir ./qwen3-coder-30b-trt-engine \
+             --gemm_plugin float16 \
+             --gpt_attention_plugin float16 \
+             --tp_size 2 \
+             --kv_cache_quant_algo INT8 \
+             --max_batch_size 1 \
+             --max_input_len 2048 \
+             --max_output_len 1024 \
+             --paged_kv_cache enable \
+             --remove_input_padding enable \
+             --use_custom_all_reduce enable
+```
+
+#### Erklärung der wichtigsten Parameter
+
+* --checkpoint_dir ./Qwen3-Coder-30B-AWQ-final
+Dies ist der Input: der Pfad zu dem Ordner, den Ihr erfolgreiches Quantisierungsskript gerade erstellt hat.
+
+* --output_dir ./qwen3-coder-30b-trt-engine
+Dies ist der Output: der Ordner, in dem die fertige, kompilierte Engine gespeichert wird.
+
+* --tp_size 2
+Tensor Parallelism auf 2 gesetzt. Das ist der entscheidende Befehl, der TensorRT-LLM anweist, das Modell so zu bauen, dass es auf Ihre beiden RTX 3060 GPUs aufgeteilt wird.
+
+* --kv_cache_quant_algo INT8
+Hier erfüllen wir Ihre ursprüngliche Anforderung: Zusätzlich zur INT4-Quantisierung der Gewichte wird der KV-Cache in INT8 quantisiert, was den VRAM-Bedarf bei der Generierung von langen Antworten erheblich reduziert.
+* --max_batch_size 1 --max_input_len 2048 --max_output_len 1024
+Diese Parameter definieren die "Form" der Engine und haben einen großen Einfluss auf den VRAM-Bedarf. Die gewählten Werte sind ein guter Startpunkt. Sollten Sie während des Build-Prozesses einen VRAM-Fehler bekommen (was unwahrscheinlich, aber möglich ist), können Sie diese Werte (insbesondere max_input_len und max_output_len) verringern.
+
+* --paged_kv_cache enable --remove_input_padding enable --use_custom_all_reduce enable
+Dies sind wichtige Performance-Optimierungen, die die Speichereffizienz und die Kommunikationsgeschwindigkeit zwischen den beiden GPUs verbessern.
+Was jetzt passiert
+
+## Docker Compose
+
+Run vllm, openwebui and openhands
+
+```
+# exportiere deine UID/GID und den Pfad zum Rootless-Socket
+export UID_HOST=$(id -u)
+export GID_HOST=$(id -g)
+export ROOTLESS_SOCK="${XDG_RUNTIME_DIR:-/run/user/$UID_HOST}/docker.sock"
+
+# sanity-check
+ls -l "$ROOTLESS_SOCK"    # sollte existieren
+
+docker compose up -d
+````

@@ -1,0 +1,104 @@
+name: local-llm-stack
+services:
+  vllm:
+    image: vllm/vllm-openai:latest
+    container_name: vllm
+    restart: unless-stopped
+    # Nutzt deine beiden GPUs:
+    deploy:
+      resources:
+          reservations:
+            devices:
+              - driver: nvidia
+                capabilities: [gpu]
+                count: all
+    ipc: host
+    environment:
+      TORCH_CUDA_ARCH_LIST: "8.6"
+      PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+    command: >
+      --model /home/vllm/model
+      --served-model-name qwen3-coder-30b-awq
+      --dtype float16
+      --tensor-parallel-size 2
+      --tokenizer-mode auto
+      --disable-custom-all-reduce
+      --swap-space 8
+      --max-num-batched-tokens 2048
+      --max-model-len 65536
+      --gpu-memory-utilization 0.96
+      --max-num-seqs 16
+    volumes:
+      - "${LOCAL_MODEL_PATH:-./Qwen3-Coder-30B-AWQ-final}:/home/vllm/model:ro"
+    # vLLM lauscht im Container auf 8000 → Host 11434 = "Ollama-Port"
+    ports:
+      - "11434:8000"
+      # Optional zusätzlich der native Port:
+      # - "8000:8000"
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "curl -sSf http://localhost:8000/v1/models >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 20
+
+  openwebui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: openwebui
+    restart: unless-stopped
+    depends_on:
+      vllm:
+        condition: service_healthy
+    environment:
+      # Wichtig: siehe "PersistentConfig" – beim ersten Start greift das,
+      # danach kann die UI eigene Werte speichern. (Bei Bedarf ENV wieder erzwingen: ENABLE_PERSISTENT_CONFIG=false)
+      ENABLE_PERSISTENT_CONFIG: "False"
+      WEBUI_AUTH: "False"
+      WEBUI_URL: "http://localhost:8080"
+      # OpenAI-kompatible Verbindung zu vLLM (interner Service-Name + Port 8000)
+      OPENAI_API_BASE_URL: "http://vllm:8000/v1"
+      OPENAI_API_KEY: "sk-local-anything"
+      # Optional: Default-Modell im Drop-down vorbelegen
+      DEFAULT_MODELS: "qwen3-coder-30b-awq"
+      # Kürzere Modell-Cache-Zeit beim Abholen externer Model-Listen
+      MODELS_CACHE_TTL: "5"
+    volumes:
+      - openwebui-data:/app/backend/data
+    ports:
+      - "8080:8080"
+
+  openhands:
+    image: ghcr.io/all-hands-ai/openhands:0.54
+    container_name: openhands
+    restart: unless-stopped
+    depends_on:
+      vllm:
+        condition: service_healthy
+    # OpenHands nutzt intern Docker; für die Sandbox wird meist der Docker-Sock gemountet:
+    volumes:
+      - "${ROOTLESS_SOCK}:/var/run/docker.sock"
+      - openhands-workspace:/workspace
+      #- ./openhands-config/config.toml:/.openhands/config.toml:ro
+    environment:
+      DOCKER_HOST: "unix:///var/run/docker.sock"
+      SANDBOX_RUNTIME_CONTAINER_IMAGE: "docker.all-hands.dev/all-hands-ai/runtime:0.54-nikolaik"
+      # LLM-Anbindung (GUI-Settings haben Vorrang; hier sane Defaults)
+      LLM_PROVIDER: "openai"
+      OPENAI_API_BASE: "http://vllm:8000/v1"
+      OPENAI_API_KEY: "sk-local-anything"
+      LLM_MODEL: "qwen3-coder-30b-awq"
+      # Optional: mehr Logs während des Testens
+      LOG_ALL_EVENTS: "true"
+    # WICHTIG: gleiche UID/GID wie dein Host-User,
+    # sonst verweigert der Rootless-Socket (0660) den Zugriff
+    #user: "${UID_HOST}:${GID_HOST}"
+    ports:
+      - "3000:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  openwebui-data:
+  openhands-workspace:
+networks:
+  default:
+    name: llmnet

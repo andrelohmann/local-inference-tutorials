@@ -1,0 +1,16 @@
+# ./openhands-config/config.toml
+[llm]
+# OpenAI-kompatibel (vLLM)
+api_key = "sk-local-anything"
+base_url = "http://vllm:8000/v1"
+
+# Modell vorbelegen:
+# Hinweis: In der OpenHands-Doku wird für Custom/OpenAI-Modelle das Präfix 'openai/<model>' gezeigt.
+# Dein vLLM-Servicename im Compose heißt 'vllm', Modellname wie in vLLM (--served-model-name).
+model = "openai/qwen3-coder-30b-awq"
+
+# Optional: Token-/Timeout-/Temperatur-Defaults
+max_input_tokens  = 0
+max_output_tokens = 0
+temperature       = 0.0
+timeout           = 0
